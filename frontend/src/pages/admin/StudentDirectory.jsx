@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Search, Filter, UserX, Edit3, Key, Eye, FileText, ShieldCheck, ChevronLeft, ChevronRight, User, Phone, Camera , MapPin, Calendar, CheckCircle, UserPlus, Hash } from 'lucide-react';
+import { Search, Filter, UserX, Edit3, Key, Eye, FileText, ShieldCheck, ChevronLeft, ChevronRight, User, Phone, Camera , MapPin, Calendar, CheckCircle, UserPlus, Hash, FileSpreadsheet } from 'lucide-react';
 import API from '../../api/axios';
 import Card from '../../components/common/Card';
 import Input from '../../components/common/Input';
@@ -8,6 +8,7 @@ import LoadingSpinner from '../../components/common/LoadingSpinner';
 import Toast from '../../components/common/Toast';
 import Modal from '../../components/common/Modal'; 
 import { generateStudentListPDF, generateMasterListPDF } from '../../utils/pdfGenerator';
+import { generateMasterExcel } from '../../utils/excelGenerator';
 
 const StudentDirectory = () => {
   // ============ STATE MANAGEMENT ============
@@ -25,6 +26,7 @@ const StudentDirectory = () => {
   const [isAddStudentModalOpen, setIsAddStudentModalOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [isExcelGenerating, setIsExcelGenerating] = useState(false);
 
   // Form States
   const [resetPasswordValue, setResetPasswordValue] = useState("");
@@ -250,6 +252,29 @@ const handleUpdate = async (e) => {
     }
   };
 
+  // ============ EXCEL EXPORT ============
+  const handleExcelExport = async () => {
+    setIsExcelGenerating(true);
+    try {
+      const res = await API.get('/admin/students', {
+        params: { status: 'active', limit: 2000, page: 1 }
+      });
+      const studentsArray = res.data.students;
+      if (!studentsArray || studentsArray.length === 0) {
+        setToast({ message: "No students found.", type: "error" });
+        return;
+      }
+      setTimeout(() => {
+        generateMasterExcel(studentsArray);
+        setToast({ message: `Excel downloaded! (${studentsArray.length} students)`, type: "success" });
+      }, 300);
+    } catch (err) {
+      setToast({ message: "Excel generation failed.", type: "error" });
+    } finally {
+      setIsExcelGenerating(false);
+    }
+  };
+
   // ============ RENDER ============
   if (loading && students.length === 0) {
     return <div className="py-20"><LoadingSpinner size="lg" /></div>;
@@ -280,6 +305,16 @@ const handleUpdate = async (e) => {
             className="bg-indigo-600 hover:bg-indigo-700 shadow-md"
           >
             Generate PDF
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
+            icon={FileSpreadsheet}
+            onClick={handleExcelExport}
+            isLoading={isExcelGenerating}
+            className="bg-emerald-600 hover:bg-emerald-700 shadow-md"
+          >
+            Download Excel
           </Button>
         </div>
       </div>
