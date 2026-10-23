@@ -133,7 +133,10 @@ const CollectFeeModal = ({ onClose, onSuccess, academicYear, structures }) => {
     const [busRoute, setBusRoute]   = useState(null);
     const [admissionType, setAdmissionType] = useState('old');
     const [selectedMonths, setSelectedMonths] = useState(new Set());
-    const [paidMonths, setPaidMonths] = useState(new Set()); // months already paid
+    const [paidMonths, setPaidMonths] = useState(new Set());     // months fully paid already
+    const [partialMonths, setPartialMonths] = useState({});      // month -> alreadyPaidAmt (partial)
+    // paidAmountsMap: { [month]: amountBeingPaidNow } — admin types this in
+    const [paidAmountsMap, setPaidAmountsMap] = useState({});
     const [form, setForm] = useState({ discount: 0, fine: 0, paymentMode: 'Cash', transactionId: '', paidBy: '', remarks: '' });
     const [submitting, setSubmitting] = useState(false);
     const [receiptData, setReceiptData] = useState(null);
@@ -152,19 +155,26 @@ const CollectFeeModal = ({ onClose, onSuccess, academicYear, structures }) => {
     const selectStudent = async (s) => {
         setSelected(s); setStudents([]); setSearch(s.name);
         setSelectedMonths(new Set());
+        setPaidAmountsMap({});
         setStructure(structures.find(x => x.className === s.class && x.admissionType === admissionType) || null);
-        // Fetch already paid months + bus route for this student
         try {
             const res = await API.get(`/fees/student/${s._id}?academicYear=${academicYear}`);
+            // fully paid months
             const paid = new Set(
                 (res.data.payments || [])
                     .filter(p => p.status === 'paid')
                     .map(p => p.month)
                     .filter(Boolean)
             );
+            // partial months: month -> how much has already been paid
+            const partial = {};
+            (res.data.monthStatus || []).forEach(ms => {
+                if (ms.isPartial && ms.paidAmt > 0) partial[ms.month] = ms.paidAmt;
+            });
             setPaidMonths(paid);
+            setPartialMonths(partial);
             setBusRoute(res.data.busRoute || null);
-        } catch { setPaidMonths(new Set()); setBusRoute(null); }
+        } catch { setPaidMonths(new Set()); setPartialMonths({}); setBusRoute(null); }
     };
 
     useEffect(() => {
@@ -173,6 +183,7 @@ const CollectFeeModal = ({ onClose, onSuccess, academicYear, structures }) => {
         }
     }, [admissionType, selected, structures]);
 
+    // Build total fee per month from structure + bus
     const monthFeeMap = {};
     MONTHS.forEach(m => { monthFeeMap[m] = 0; });
     if (structure) {
@@ -184,24 +195,52 @@ const CollectFeeModal = ({ onClose, onSuccess, academicYear, structures }) => {
             }
         });
     }
-    // Auto-add bus fee if student is assigned to a route (skip June)
     if (busRoute?.monthlyFee > 0) {
-        MONTHS.forEach(m => {
-            if (m !== 'June') monthFeeMap[m] += busRoute.monthlyFee;
-        });
+        MONTHS.forEach(m => { if (m !== 'June') monthFeeMap[m] += busRoute.monthlyFee; });
     }
 
     const toggleMonth = (m) => {
         setSelectedMonths(prev => {
             const next = new Set(prev);
-            next.has(m) ? next.delete(m) : next.add(m);
+            if (next.has(m)) {
+                next.delete(m);
+                // clear any entered paid amount when deselecting
+                setPaidAmountsMap(prev2 => { const n = { ...prev2 }; delete n[m]; return n; });
+            } else {
+                next.add(m);
+                // default paid amount = full remaining due for this month
+                const alreadyPaid = partialMonths[m] || 0;
+                const remainingDue = Math.max(0, (monthFeeMap[m] || 0) - alreadyPaid);
+                setPaidAmountsMap(prev2 => ({ ...prev2, [m]: remainingDue }));
+            }
             return next;
         });
     };
 
+    const setPaidAmt = (m, val) => {
+        const alreadyPaid = partialMonths[m] || 0;
+        const maxDue = Math.max(0, (monthFeeMap[m] || 0) - alreadyPaid);
+        const v = Math.min(Math.max(0, Number(val) || 0), maxDue);
+        setPaidAmountsMap(prev => ({ ...prev, [m]: v }));
+    };
+
     const monthsArr = Array.from(selectedMonths);
+
+    // baseAmount = sum of total monthly fees for selected months
     const baseAmount = monthsArr.reduce((sum, m) => sum + (monthFeeMap[m] || 0), 0);
-    const netAmount  = baseAmount - Number(form.discount || 0) + Number(form.fine || 0);
+    // netAmount = base - discount + fine (what should ideally be paid)
+    const netAmount = baseAmount - Number(form.discount || 0) + Number(form.fine || 0);
+    // actualPaidTotal = sum of what admin actually entered per month
+    const actualPaidTotal = monthsArr.reduce((sum, m) => sum + (paidAmountsMap[m] ?? (monthFeeMap[m] || 0)), 0);
+    // remainingDueTotal = netAmount - actualPaidTotal
+    const remainingDueTotal = Math.max(0, netAmount - actualPaidTotal);
+    // is any month partial?
+    const hasPartial = monthsArr.some(m => {
+        const alreadyPaid = partialMonths[m] || 0;
+        const maxDue = Math.max(0, (monthFeeMap[m] || 0) - alreadyPaid);
+        const paid = paidAmountsMap[m] ?? maxDue;
+        return paid < maxDue;
+    });
 
     const handleSubmit = async (e) => {
         e.preventDefault();
@@ -209,15 +248,24 @@ const CollectFeeModal = ({ onClose, onSuccess, academicYear, structures }) => {
         if (selectedMonths.size === 0) return setToast({ message: 'Select at least one month', type: 'error' });
         setSubmitting(true);
         try {
+            // Build paidAmounts map for backend — amount being paid NOW per month
+            const paidAmountsForBackend = {};
+            monthsArr.forEach(m => {
+                const alreadyPaid = partialMonths[m] || 0;
+                const maxDue = Math.max(0, (monthFeeMap[m] || 0) - alreadyPaid);
+                paidAmountsForBackend[m] = paidAmountsMap[m] ?? maxDue;
+            });
+
             const res = await API.post('/fees/pay', {
                 studentId: selected._id, academicYear,
                 months: monthsArr,
                 monthAmounts: Object.fromEntries(monthsArr.map(m => [m, monthFeeMap[m] || 0])),
+                paidAmounts: paidAmountsForBackend,
                 feeComponents: structure?.feeComponents || [],
                 totalAmount: baseAmount,
                 discount: Number(form.discount || 0),
                 fine: Number(form.fine || 0),
-                amountPaid: netAmount,
+                amountPaid: actualPaidTotal,
                 paymentMode: form.paymentMode,
                 transactionId: form.transactionId,
                 paidBy: form.paidBy,
@@ -286,22 +334,36 @@ const CollectFeeModal = ({ onClose, onSuccess, academicYear, structures }) => {
                     ))}
                 </div>
 
-                {/* Month multi-select */}
+                {/* Month selection with partial payment support */}
                 <div>
                     <div className="flex items-center justify-between mb-2">
                         <label className="text-xs font-bold text-slate-500 uppercase tracking-wide">Select Months</label>
                         <div className="flex gap-2">
-                            <button type="button" onClick={() => setSelectedMonths(new Set(MONTHS))}
+                            <button type="button"
+                                onClick={() => {
+                                    const unpaid = MONTHS.filter(m => !paidMonths.has(m));
+                                    setSelectedMonths(new Set(unpaid));
+                                    const defaults = {};
+                                    unpaid.forEach(m => {
+                                        const alreadyPaid = partialMonths[m] || 0;
+                                        defaults[m] = Math.max(0, (monthFeeMap[m] || 0) - alreadyPaid);
+                                    });
+                                    setPaidAmountsMap(defaults);
+                                }}
                                 className="text-xs font-bold text-primary hover:underline">All</button>
-                            <button type="button" onClick={() => setSelectedMonths(new Set())}
+                            <button type="button"
+                                onClick={() => { setSelectedMonths(new Set()); setPaidAmountsMap({}); }}
                                 className="text-xs font-bold text-slate-400 hover:underline">Clear</button>
                         </div>
                     </div>
-                    <div className="grid grid-cols-3 gap-1.5">
+
+                    {/* Month grid — compact selection */}
+                    <div className="grid grid-cols-3 gap-1.5 mb-3">
                         {MONTHS.map(m => {
-                            const fee        = monthFeeMap[m] || 0;
-                            const isPaid     = paidMonths.has(m);
-                            const isSelected = selectedMonths.has(m);
+                            const fee         = monthFeeMap[m] || 0;
+                            const isPaid      = paidMonths.has(m);
+                            const isPartialOld = !!partialMonths[m];
+                            const isSelected  = selectedMonths.has(m);
                             return (
                                 <button key={m} type="button"
                                     disabled={isPaid}
@@ -311,9 +373,11 @@ const CollectFeeModal = ({ onClose, onSuccess, academicYear, structures }) => {
                                             ? 'border-emerald-200 bg-emerald-50 cursor-not-allowed opacity-80'
                                             : isSelected
                                             ? 'border-primary bg-blue-50'
+                                            : isPartialOld
+                                            ? 'border-amber-300 bg-amber-50 hover:border-amber-400'
                                             : 'border-slate-200 bg-white hover:border-slate-300'
                                     }`}>
-                                    <div className="flex items-center gap-2">
+                                    <div className="flex items-center gap-1.5">
                                         <div className={`w-4 h-4 rounded border-2 flex items-center justify-center shrink-0 ${
                                             isPaid ? 'bg-emerald-500 border-emerald-500'
                                             : isSelected ? 'bg-primary border-primary'
@@ -321,18 +385,81 @@ const CollectFeeModal = ({ onClose, onSuccess, academicYear, structures }) => {
                                         }`}>
                                             {(isPaid || isSelected) && <span className="text-white text-[8px] font-black">✔</span>}
                                         </div>
-                                        <span className={`text-xs font-semibold ${isPaid ? 'text-emerald-700' : 'text-slate-700'}`}>
+                                        <span className={`text-xs font-semibold ${isPaid ? 'text-emerald-700' : isPartialOld ? 'text-amber-700' : 'text-slate-700'}`}>
                                             {m.slice(0,3)}
                                         </span>
                                     </div>
                                     {isPaid
                                         ? <span className="text-[9px] font-bold text-emerald-600 bg-emerald-100 px-1.5 py-0.5 rounded-full">Paid</span>
+                                        : isPartialOld
+                                        ? <span className="text-[9px] font-bold text-amber-600 bg-amber-100 px-1.5 py-0.5 rounded-full">Due</span>
                                         : fee > 0 && <span className="text-[10px] text-slate-500 font-medium">{fmt(fee)}</span>
                                     }
                                 </button>
                             );
                         })}
                     </div>
+
+                    {/* Partial payment rows — shown when months are selected */}
+                    {selectedMonths.size > 0 && (
+                        <div className="border border-slate-200 rounded-xl overflow-hidden">
+                            {/* Header */}
+                            <div className="grid grid-cols-12 gap-2 px-3 py-2 bg-slate-50 border-b border-slate-100">
+                                <span className="col-span-3 text-[10px] font-black text-slate-500 uppercase tracking-wide">Month</span>
+                                <span className="col-span-3 text-[10px] font-black text-slate-500 uppercase tracking-wide text-right">Fee Due</span>
+                                <span className="col-span-3 text-[10px] font-black text-slate-500 uppercase tracking-wide text-right">Paying Now</span>
+                                <span className="col-span-3 text-[10px] font-black text-slate-500 uppercase tracking-wide text-right">Remaining</span>
+                            </div>
+                            {monthsArr.map(m => {
+                                const totalFee    = monthFeeMap[m] || 0;
+                                const alreadyPaid = partialMonths[m] || 0;
+                                const maxDue      = Math.max(0, totalFee - alreadyPaid);
+                                const payingNow   = paidAmountsMap[m] ?? maxDue;
+                                const remaining   = Math.max(0, maxDue - payingNow);
+                                const isPartialPay = payingNow < maxDue;
+                                return (
+                                    <div key={m} className="grid grid-cols-12 gap-2 px-3 py-2.5 border-b border-slate-50 last:border-0 items-center hover:bg-slate-50/60 transition-colors">
+                                        {/* Month name */}
+                                        <div className="col-span-3">
+                                            <p className="text-sm font-semibold text-slate-800">{m}</p>
+                                            {alreadyPaid > 0 && (
+                                                <p className="text-[10px] text-amber-600 font-medium">prev: {fmt(alreadyPaid)}</p>
+                                            )}
+                                        </div>
+                                        {/* Fee due */}
+                                        <div className="col-span-3 text-right">
+                                            <p className="text-sm font-bold text-slate-700">{fmt(maxDue)}</p>
+                                            {alreadyPaid > 0 && (
+                                                <p className="text-[10px] text-slate-400">of {fmt(totalFee)}</p>
+                                            )}
+                                        </div>
+                                        {/* Amount paying now — editable */}
+                                        <div className="col-span-3">
+                                            <input
+                                                type="number"
+                                                min="0"
+                                                max={maxDue}
+                                                value={payingNow}
+                                                onChange={e => setPaidAmt(m, e.target.value)}
+                                                className={`w-full text-right text-sm font-bold px-2 py-1 rounded-lg border-2 focus:outline-none focus:ring-2 focus:ring-primary/20 transition-colors ${
+                                                    isPartialPay
+                                                        ? 'border-amber-300 bg-amber-50 text-amber-700 focus:border-amber-400'
+                                                        : 'border-emerald-200 bg-emerald-50 text-emerald-700 focus:border-emerald-400'
+                                                }`}
+                                            />
+                                        </div>
+                                        {/* Remaining due */}
+                                        <div className="col-span-3 text-right">
+                                            {remaining > 0
+                                                ? <span className="text-xs font-bold text-red-500 bg-red-50 px-2 py-0.5 rounded-full">{fmt(remaining)}</span>
+                                                : <span className="text-xs font-bold text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-full">Full ✓</span>
+                                            }
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    )}
                 </div>
 
                 {/* Payment details */}
@@ -351,22 +478,30 @@ const CollectFeeModal = ({ onClose, onSuccess, academicYear, structures }) => {
                 </div>
                 <Input label="Remarks" value={form.remarks} onChange={e => setForm(f => ({ ...f, remarks: e.target.value }))} />
 
-                {/* Net amount */}
+                {/* Summary panel */}
                 {selected && selectedMonths.size > 0 && (
-                    <div className="rounded-2xl p-4 bg-primary">
+                    <div className={`rounded-2xl p-4 ${hasPartial ? 'bg-amber-600' : 'bg-primary'}`}>
                         <div className="flex justify-between items-start">
                             <div>
-                                <p className="text-indigo-200 text-xs">{selectedMonths.size} month{selectedMonths.size > 1 ? 's' : ''} · Net Payable</p>
-                                <p className="text-white text-3xl font-black">{fmt(netAmount)}</p>
+                                <p className="text-white/70 text-xs">
+                                    {selectedMonths.size} month{selectedMonths.size > 1 ? 's' : ''} · Collecting Now
+                                </p>
+                                <p className="text-white text-3xl font-black">{fmt(actualPaidTotal)}</p>
+                                {hasPartial && (
+                                    <p className="text-amber-200 text-xs mt-1 font-semibold">
+                                        ⚠ Partial — {fmt(remainingDueTotal)} will remain due
+                                    </p>
+                                )}
                             </div>
-                            <div className="text-right text-xs text-indigo-200 space-y-0.5">
-                                <p>Base: {fmt(baseAmount)}</p>
+                            <div className="text-right text-xs text-white/60 space-y-0.5">
+                                <p>Total due: {fmt(netAmount)}</p>
                                 {Number(form.discount) > 0 && <p className="text-emerald-300">-{fmt(form.discount)} disc</p>}
                                 {Number(form.fine) > 0 && <p className="text-red-300">+{fmt(form.fine)} fine</p>}
+                                {remainingDueTotal > 0 && <p className="text-red-300 font-bold">Due: {fmt(remainingDueTotal)}</p>}
                             </div>
                         </div>
                         {monthsArr.length > 0 && (
-                            <p className="text-indigo-200 text-xs mt-2">{monthsArr.join(', ')}</p>
+                            <p className="text-white/60 text-xs mt-2">{monthsArr.join(', ')}</p>
                         )}
                     </div>
                 )}

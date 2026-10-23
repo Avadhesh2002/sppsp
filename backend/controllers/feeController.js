@@ -39,7 +39,7 @@ const deleteFeeStructure = async (req, res) => {
 
 // ─── PAYMENTS ─────────────────────────────────────────────────────────────────
 const collectFee = async (req, res) => {
-    const { studentId, academicYear, month, months, monthAmounts, feeComponents, totalAmount, discount, fine,
+    const { studentId, academicYear, month, months, monthAmounts, paidAmounts, feeComponents, totalAmount, discount, fine,
             amountPaid, paymentMode, transactionId, remarks, paidBy } = req.body;
 
     if (!studentId || !academicYear || !totalAmount || amountPaid === undefined)
@@ -66,8 +66,19 @@ const collectFee = async (req, res) => {
         // Apply full discount/fine on first month only (to keep it simple and visible)
         const perMonthDiscount = idx === 0 ? totalDiscount : 0;
         const perMonthFine     = idx === 0 ? totalFine : 0;
-        const perMonthNet      = perMonthTotal - perMonthDiscount + perMonthFine;
-        const status = perMonthNet > 0 ? 'paid' : 'pending';
+        // Net payable for this month after discount/fine
+        const perMonthNet = perMonthTotal - perMonthDiscount + perMonthFine;
+
+        // Actual amount being paid now — may be less than perMonthNet (partial payment)
+        // paidAmounts is a map: { month: actualAmountPaid }
+        const actualPaid = paidAmounts?.[m] !== undefined
+            ? Math.min(Number(paidAmounts[m]), perMonthNet)   // can't pay more than due
+            : perMonthNet;                                     // no override = full payment
+
+        // Determine status: partial if paid less than net due, pending if nothing paid
+        let status = 'paid';
+        if (actualPaid <= 0)                    status = 'pending';
+        else if (actualPaid < perMonthNet)      status = 'partial';
 
         // Only include fee components relevant to this month:
         // - monthly components apply to every month
@@ -84,7 +95,7 @@ const collectFee = async (req, res) => {
             totalAmount: perMonthTotal,
             discount: perMonthDiscount,
             fine: perMonthFine,
-            amountPaid: perMonthNet,
+            amountPaid: actualPaid,
             paymentMode: paymentMode || 'Cash', transactionId: transactionId || '',
             remarks: remarks || '', paidBy: paidBy || '',
             collectedBy: req.user._id, collectedByModel: 'Admin', status,
@@ -92,8 +103,6 @@ const collectFee = async (req, res) => {
         });
         createdPayments.push(payment);
     }
-
-    // amountPaid is already correctly calculated per month in the loop above
 
     await createdPayments[0].populate('student', 'name class admissionNo UID');
     res.status(201).json({ payments: createdPayments, count: createdPayments.length, student: createdPayments[0].student, groupReceiptNo });
@@ -214,8 +223,10 @@ const getStudentFeeDetails = async (req, res) => {
         const monthDue = mf ? mf.baseFee + mf.extraFees.reduce((s, e) => s + e.amount, 0) : 0;
         const extraFees = mf?.extraFees || [];
 
+        const remainingDue = Math.max(0, monthDue - paidAmt);
+
         return {
-            month, monthDue, paidAmt, isPaid, isPartial,
+            month, monthDue, paidAmt, remainingDue, isPaid, isPartial,
             isActive, isOverdue,
             hasExtraFee: extraFees.length > 0,
             extraFees,
