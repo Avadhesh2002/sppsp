@@ -11,6 +11,8 @@ const feePaymentSchema = new mongoose.Schema({
     amountPaid:   { type: Number, required: true },
     paymentMode:  { type: String, enum: ['Cash','Bank Transfer','Google Pay','PhonePe','Paytm','Online','UPI'], default: 'Cash' },
     transactionId:{ type: String, default: '' },
+    // Actual date the fee money was deposited (editable by admin; createdAt is just the record entry time)
+    paymentDate: { type: Date },
     receiptNo:    { type: String, unique: true },
     groupReceiptNo: { type: String, default: '' }, // shared across multi-month payments
     remarks:      { type: String, default: '' },

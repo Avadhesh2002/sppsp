@@ -70,7 +70,7 @@ const LedgerModal = ({ studentId, academicYear, onClose }) => {
                                         <td className="px-3 py-2.5 font-medium">{p.month || '—'}</td>
                                         <td className="px-3 py-2.5 font-bold text-emerald-600">{fmt(p.amountPaid)}</td>
                                         <td className="px-3 py-2.5 text-xs text-slate-500">{p.paymentMode}</td>
-                                        <td className="px-3 py-2.5 text-xs text-slate-400">{fmtDate(p.createdAt)}</td>
+                                        <td className="px-3 py-2.5 text-xs text-slate-400">{fmtDate(p.paymentDate || p.createdAt)}</td>
                                     </tr>
                                 ))}
                             </tbody>

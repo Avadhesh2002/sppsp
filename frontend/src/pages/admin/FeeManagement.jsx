@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import {
   DollarSign, Plus, Search, Users, TrendingUp, AlertCircle, Receipt,
   Trash2, Eye, Settings2, X, CheckCircle, Clock, CreditCard,
-  ArrowUpRight, Banknote, Smartphone, BadgeCheck, ShieldCheck, Download,
+  ArrowUpRight, Banknote, Smartphone, BadgeCheck, ShieldCheck, Download, Pencil,
 } from 'lucide-react';
 import API from '../../api/axios';
 import Card from '../../components/common/Card';
@@ -138,6 +138,8 @@ const CollectFeeModal = ({ onClose, onSuccess, academicYear, structures }) => {
     // paidAmountsMap: { [month]: amountBeingPaidNow } — admin types this in
     const [paidAmountsMap, setPaidAmountsMap] = useState({});
     const [form, setForm] = useState({ discount: 0, fine: 0, paymentMode: 'Cash', transactionId: '', paidBy: '', remarks: '' });
+    // Deposit date — admin can set the date the fee money was actually paid (default: today)
+    const [paymentDate, setPaymentDate] = useState(() => new Date().toISOString().split('T')[0]);
     const [submitting, setSubmitting] = useState(false);
     const [receiptData, setReceiptData] = useState(null);
     const [toast, setToast] = useState(null);
@@ -259,13 +261,19 @@ const CollectFeeModal = ({ onClose, onSuccess, academicYear, structures }) => {
             const res = await API.post('/fees/pay', {
                 studentId: selected._id, academicYear,
                 months: monthsArr,
-                monthAmounts: Object.fromEntries(monthsArr.map(m => [m, monthFeeMap[m] || 0])),
+                // For months with an existing partial payment, record the REMAINING due
+                // (so the receipt shows the correct Due / Paid / Balance for this payment)
+                monthAmounts: Object.fromEntries(monthsArr.map(m => [
+                    m,
+                    Math.max(0, (monthFeeMap[m] || 0) - (partialMonths[m] || 0)),
+                ])),
                 paidAmounts: paidAmountsForBackend,
                 feeComponents: structure?.feeComponents || [],
                 totalAmount: baseAmount,
                 discount: Number(form.discount || 0),
                 fine: Number(form.fine || 0),
                 amountPaid: actualPaidTotal,
+                paymentDate, // YYYY-MM-DD — the date fee was deposited
                 paymentMode: form.paymentMode,
                 transactionId: form.transactionId,
                 paidBy: form.paidBy,
@@ -276,7 +284,7 @@ const CollectFeeModal = ({ onClose, onSuccess, academicYear, structures }) => {
                 payments: res.data.payments || [res.data],
                 groupReceiptNo: res.data.groupReceiptNo || res.data.payments?.[0]?.receiptNo || '',
                 academicYear,
-                collectedAt: new Date().toISOString(),
+                collectedAt: paymentDate, // use the chosen deposit date on the receipt
                 discount: Number(form.discount || 0),
                 fine: Number(form.fine || 0),
             });
@@ -470,6 +478,13 @@ const CollectFeeModal = ({ onClose, onSuccess, academicYear, structures }) => {
                             value={form.paymentMode} onChange={e => setForm(f => ({ ...f, paymentMode: e.target.value }))}>
                             {MODES.map(m => <option key={m}>{m}</option>)}
                         </select>
+                    </div>
+                    <div>
+                        <label className="block text-xs font-bold text-slate-500 mb-1 uppercase tracking-wide">Fee Date</label>
+                        <input type="date" max={new Date().toISOString().split('T')[0]}
+                            className="w-full border border-slate-200 rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary/20"
+                            value={paymentDate} onChange={e => setPaymentDate(e.target.value)} />
+                        <p className="text-[10px] text-slate-400 mt-0.5">Date on which fee jama hui (receipt par yhi date aayegi)</p>
                     </div>
                     <Input label="Transaction ID" value={form.transactionId} onChange={e => setForm(f => ({ ...f, transactionId: e.target.value }))} />
                     <Input label="Discount (₹)" type="number" min="0" value={form.discount} onChange={e => setForm(f => ({ ...f, discount: e.target.value }))} />
@@ -758,7 +773,7 @@ const StudentLedgerModal = ({ studentId, academicYear, onClose }) => {
                                                 {modeIcon(p.paymentMode)} {p.paymentMode}
                                             </span>
                                         </td>
-                                        <td className="px-3 py-2.5 text-slate-400 text-xs whitespace-nowrap">{fmtDate(p.createdAt)}</td>
+                                        <td className="px-3 py-2.5 text-slate-400 text-xs whitespace-nowrap">{fmtDate(p.paymentDate || p.createdAt)}</td>
                                     </tr>
                                 ))}
                             </tbody>
@@ -767,6 +782,145 @@ const StudentLedgerModal = ({ studentId, academicYear, onClose }) => {
                     </div>
                 </div>
             )}
+        </Modal>
+    );
+};
+
+/* ─────────────────────────────────────────────────────────────────────────────
+   EDIT PAYMENT MODAL — correct a wrongly-entered fee entry later
+   Edits all records of a receipt group: per-month amounts, discount, fine,
+   plus shared date / mode / txn / paidBy / remarks.
+───────────────────────────────────────────────────────────────────────────── */
+const EditPaymentModal = ({ group, academicYear, onClose, onSuccess }) => {
+    const first = group[0];
+    const [date, setDate]        = useState(() => new Date(first.paymentDate || first.createdAt || Date.now()).toISOString().split('T')[0]);
+    const [shared, setShared]    = useState({ paymentMode: first.paymentMode || 'Cash', transactionId: first.transactionId || '', paidBy: first.paidBy || '', remarks: first.remarks || '' });
+    const [records, setRecords]  = useState(() => {
+        const r = {};
+        group.forEach(p => {
+            r[p._id] = {
+                month: p.month || 'General',
+                totalAmount: p.totalAmount,
+                amountPaid: p.amountPaid,
+                discount: p.discount || 0,
+                fine: p.fine || 0,
+                isUpiPending: p.status === 'pending_upi',
+            };
+        });
+        return r;
+    });
+    const [submitting, setSubmitting] = useState(false);
+    const [toast, setToast] = useState(null);
+
+    const setRec = (id, field, val) => setRecords(prev => ({ ...prev, [id]: { ...prev[id], [field]: val } }));
+
+    // Net payable + preview status for a record
+    const recInfo = (id) => {
+        const r = records[id];
+        const net = Number(r.totalAmount) - Number(r.discount) + Number(r.fine);
+        const paid = Number(r.amountPaid) || 0;
+        let status = 'paid';
+        if (paid <= 0) status = 'pending';
+        else if (paid < net) status = 'partial';
+        return { net, paid, status };
+    };
+
+    const handleSave = async () => {
+        setSubmitting(true);
+        try {
+            await Promise.all(group.map(p => API.put(`/fees/payments/${p._id}`, {
+                month: records[p._id].month,
+                totalAmount: Number(records[p._id].totalAmount),
+                amountPaid: Number(records[p._id].amountPaid) || 0,
+                discount: Number(records[p._id].discount) || 0,
+                fine: Number(records[p._id].fine) || 0,
+                ...shared,
+                paymentDate: date,
+            })));
+            onSuccess('Payment updated successfully');
+            onClose();
+        } catch (err) {
+            setToast({ message: err.response?.data?.message || err.message, type: 'error' });
+        } finally { setSubmitting(false); }
+    };
+
+    return (
+        <Modal isOpen onClose={onClose} title={`Edit Payment — Receipt #${first.groupReceiptNo || first.receiptNo}`} size="lg">
+            {toast && <Toast message={toast.message} type={toast.type} onClose={() => setToast(null)} />}
+
+            <div className="bg-blue-50 border border-blue-100 rounded-xl p-3 mb-4">
+                <p className="font-bold text-primary">{first.student?.name}</p>
+                <p className="text-blue-600 text-sm">Class {first.student?.class} · {first.student?.admissionNo || first.student?.UID} · Session {academicYear}</p>
+            </div>
+
+            {/* Per-record rows */}
+            <div className="border border-slate-200 rounded-xl overflow-hidden mb-4">
+                <div className="grid grid-cols-12 gap-1 px-3 py-2 bg-slate-50 border-b border-slate-100">
+                    <span className="col-span-2 text-[10px] font-black text-slate-500 uppercase">Month</span>
+                    <span className="col-span-2 text-[10px] font-black text-slate-500 uppercase text-right">Due</span>
+                    <span className="col-span-2 text-[10px] font-black text-slate-500 uppercase text-right">Disc</span>
+                    <span className="col-span-2 text-[10px] font-black text-slate-500 uppercase text-right">Fine</span>
+                    <span className="col-span-2 text-[10px] font-black text-slate-500 uppercase text-right">Paid</span>
+                    <span className="col-span-2 text-[10px] font-black text-slate-500 uppercase text-right">Status</span>
+                </div>
+                {group.map(p => {
+                    const { net, paid, status } = recInfo(p._id);
+                    return (
+                        <div key={p._id} className="grid grid-cols-12 gap-1 px-3 py-2.5 border-b border-slate-50 last:border-0 items-center">
+                            <span className="col-span-2 text-sm font-semibold text-slate-800">{records[p._id].month}</span>
+                            <input type="number" min="0" value={records[p._id].totalAmount}
+                                onChange={e => setRec(p._id, 'totalAmount', e.target.value)}
+                                className="col-span-2 text-right text-sm border border-slate-200 rounded-lg px-1.5 py-1 focus:outline-none focus:ring-1 focus:ring-primary/30" />
+                            <input type="number" min="0" value={records[p._id].discount}
+                                onChange={e => setRec(p._id, 'discount', e.target.value)}
+                                className="col-span-2 text-right text-sm border border-slate-200 rounded-lg px-1.5 py-1 focus:outline-none focus:ring-1 focus:ring-primary/30" />
+                            <input type="number" min="0" value={records[p._id].fine}
+                                onChange={e => setRec(p._id, 'fine', e.target.value)}
+                                className="col-span-2 text-right text-sm border border-slate-200 rounded-lg px-1.5 py-1 focus:outline-none focus:ring-1 focus:ring-primary/30" />
+                            <input type="number" min="0" max={net} value={records[p._id].amountPaid}
+                                onChange={e => setRec(p._id, 'amountPaid', e.target.value)}
+                                className={`col-span-2 text-right text-sm font-bold border-2 rounded-lg px-1.5 py-1 focus:outline-none focus:ring-1 ${
+                                    status === 'partial' ? 'border-amber-300 bg-amber-50 text-amber-700'
+                                    : status === 'pending' ? 'border-red-300 bg-red-50 text-red-600'
+                                    : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                                }`} />
+                            <div className="col-span-2 text-right">
+                                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                                    status === 'partial' ? 'bg-amber-100 text-amber-700'
+                                    : status === 'pending' ? 'bg-red-100 text-red-600'
+                                    : 'bg-emerald-100 text-emerald-700'
+                                }`}>{status === 'paid' ? 'Full ✓' : `${status} · ${fmt(Math.max(0, net - paid))} due`}</span>
+                            </div>
+                        </div>
+                    );
+                })}
+            </div>
+
+            {/* Shared fields */}
+            <div className="grid grid-cols-2 gap-3 mb-4">
+                <div>
+                    <label className="block text-xs font-bold text-slate-500 mb-1 uppercase tracking-wide">Fee Date</label>
+                    <input type="date" value={date} onChange={e => setDate(e.target.value)}
+                        className="w-full border border-slate-200 rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary/20" />
+                </div>
+                <div>
+                    <label className="block text-xs font-bold text-slate-500 mb-1 uppercase tracking-wide">Payment Mode</label>
+                    <select className="w-full border border-slate-200 rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary/20"
+                        value={shared.paymentMode} onChange={e => setShared(s => ({ ...s, paymentMode: e.target.value }))}>
+                        {MODES.map(m => <option key={m}>{m}</option>)}
+                    </select>
+                </div>
+                <Input label="Transaction ID" value={shared.transactionId} onChange={e => setShared(s => ({ ...s, transactionId: e.target.value }))} />
+                <Input label="Paid By" value={shared.paidBy} onChange={e => setShared(s => ({ ...s, paidBy: e.target.value }))} />
+                <div className="col-span-2">
+                    <Input label="Remarks" value={shared.remarks} onChange={e => setShared(s => ({ ...s, remarks: e.target.value }))} />
+                </div>
+            </div>
+
+            <div className="flex gap-3">
+                <Button type="button" variant="ghost" onClick={onClose} className="flex-1">Cancel</Button>
+                <Button onClick={handleSave} isLoading={submitting} className="flex-1" icon={Pencil}>Save Changes</Button>
+            </div>
         </Modal>
     );
 };
@@ -792,6 +946,7 @@ const FeeManagement = () => {
     const [toast, setToast] = useState(null);
 
     const [showCollect, setShowCollect] = useState(false);
+    const [editGroup, setEditGroup] = useState(null); // group of payments being corrected
     const [showStructure, setShowStructure] = useState(false);
     const [editStructure, setEditStructure] = useState(null);
     const [ledgerStudent, setLedgerStudent] = useState(null);
@@ -864,10 +1019,14 @@ const FeeManagement = () => {
             .catch(() => {});
     }, [academicYear]);
 
-    const handleDeletePayment = async (id) => {
-        if (!window.confirm('Delete this payment record?')) return;
-        try { await API.delete(`/fees/payments/${id}`); showToast('Payment deleted'); loadData(); }
-        catch (err) { showToast(err.message, 'error'); }
+    // Delete ALL records of a receipt group (multi-month = several records)
+    const handleDeletePaymentGroup = async (group) => {
+        if (!window.confirm(`Delete this payment completely (all ${group.length} month${group.length > 1 ? 's' : ''} of receipt)?`)) return;
+        try {
+            await Promise.all(group.map(p => API.delete(`/fees/payments/${p._id}`)));
+            showToast('Payment deleted');
+            loadData();
+        } catch (err) { showToast(err.message, 'error'); }
     };
 
     const handleDeleteStructure = async (id) => {
@@ -906,7 +1065,9 @@ const FeeManagement = () => {
             if (!groups[key]) groups[key] = [];
             groups[key].push(p);
         });
-        return Object.values(groups).sort((a, b) => new Date(b[0].createdAt) - new Date(a[0].createdAt));
+        return Object.values(groups).sort((a, b) =>
+            new Date(b[0].paymentDate || b[0].createdAt) - new Date(a[0].paymentDate || a[0].createdAt)
+        );
     })();
 
     return (
@@ -1058,7 +1219,7 @@ const FeeManagement = () => {
                                                     {modeIcon(first.paymentMode)} {first.paymentMode}
                                                 </span>
                                             </td>
-                                            <td className="px-5 py-3 text-secondary text-xs whitespace-nowrap">{fmtDate(first.createdAt)}</td>
+                                            <td className="px-5 py-3 text-secondary text-xs whitespace-nowrap">{fmtDate(first.paymentDate || first.createdAt)}</td>
                                             <td className="px-5 py-3">
                                                 <div className="flex gap-1.5">
                                                     <button
@@ -1067,7 +1228,9 @@ const FeeManagement = () => {
                                                             downloadFeeReceipt({
                                                                 student: first.student, payments: group,
                                                                 groupReceiptNo: receiptNo, academicYear,
-                                                                collectedAt: first.createdAt,
+                                                                collectedAt: first.paymentDate || first.createdAt,
+                                                                discount: group.reduce((s, p) => s + (p.discount || 0), 0),
+                                                                fine: group.reduce((s, p) => s + (p.fine || 0), 0),
                                                                 schoolName:    settings?.schoolName,
                                                                 schoolAddress: settings?.schoolAddress,
                                                                 schoolPhone:   settings?.contactNumber,
@@ -1077,8 +1240,12 @@ const FeeManagement = () => {
                                                         className="w-7 h-7 rounded-lg bg-emerald-50 hover:bg-emerald-100 flex items-center justify-center text-emerald-600 transition-colors" title="Download Receipt">
                                                         <Receipt size={13} />
                                                     </button>
+                                                    <button onClick={() => setEditGroup(group)}
+                                                        className="w-7 h-7 rounded-lg bg-amber-50 hover:bg-amber-100 flex items-center justify-center text-amber-600 transition-colors" title="Edit / Correct Payment">
+                                                        <Pencil size={13} />
+                                                    </button>
                                                     <button onClick={() => setLedgerStudent(first.student?._id)} className="w-7 h-7 rounded-lg bg-blue-50 hover:bg-blue-100 flex items-center justify-center text-primary transition-colors"><Eye size={13} /></button>
-                                                    <button onClick={() => handleDeletePayment(first._id)} className="w-7 h-7 rounded-lg bg-red-50 hover:bg-red-100 flex items-center justify-center text-danger transition-colors"><Trash2 size={13} /></button>
+                                                    <button onClick={() => handleDeletePaymentGroup(group)} className="w-7 h-7 rounded-lg bg-red-50 hover:bg-red-100 flex items-center justify-center text-danger transition-colors"><Trash2 size={13} /></button>
                                                 </div>
                                             </td>
                                         </tr>
@@ -1339,6 +1506,7 @@ const FeeManagement = () => {
             {showCollect && <CollectFeeModal academicYear={academicYear} structures={structures} onClose={() => setShowCollect(false)} onSuccess={msg => { showToast(msg); loadData(); }} />}
             {showStructure && <FeeStructureModal academicYear={academicYear} editing={editStructure} onClose={() => { setShowStructure(false); setEditStructure(null); }} onSuccess={msg => { showToast(msg); loadData(); }} />}
             {ledgerStudent && <StudentLedgerModal studentId={ledgerStudent} academicYear={academicYear} onClose={() => setLedgerStudent(null)} />}
+            {editGroup && <EditPaymentModal group={editGroup} academicYear={academicYear} onClose={() => setEditGroup(null)} onSuccess={msg => { showToast(msg); loadData(); }} />}
         </div>
     );
 };

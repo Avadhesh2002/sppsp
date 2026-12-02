@@ -40,7 +40,7 @@ const deleteFeeStructure = async (req, res) => {
 // ─── PAYMENTS ─────────────────────────────────────────────────────────────────
 const collectFee = async (req, res) => {
     const { studentId, academicYear, month, months, monthAmounts, paidAmounts, feeComponents, totalAmount, discount, fine,
-            amountPaid, paymentMode, transactionId, remarks, paidBy } = req.body;
+            amountPaid, paymentMode, transactionId, remarks, paidBy, paymentDate } = req.body;
 
     if (!studentId || !academicYear || !totalAmount || amountPaid === undefined)
         return res.status(400).json({ message: 'studentId, academicYear, totalAmount and amountPaid are required' });
@@ -58,6 +58,8 @@ const collectFee = async (req, res) => {
     const createdPayments = [];
     const totalDiscount = discount || 0;
     const totalFine     = fine || 0;
+    // Effective deposit date — defaults to now, admin can back/forward-date it
+    const effectiveDate = paymentDate ? new Date(paymentDate) : new Date();
 
     for (let idx = 0; idx < monthList.length; idx++) {
         const m = monthList[idx];
@@ -98,6 +100,7 @@ const collectFee = async (req, res) => {
             amountPaid: actualPaid,
             paymentMode: paymentMode || 'Cash', transactionId: transactionId || '',
             remarks: remarks || '', paidBy: paidBy || '',
+            paymentDate: effectiveDate,
             collectedBy: req.user._id, collectedByModel: 'Admin', status,
             groupReceiptNo,
         });
@@ -131,6 +134,42 @@ const getPayments = async (req, res) => {
 const deletePayment = async (req, res) => {
     await FeePayment.findByIdAndDelete(req.params.id);
     res.json({ message: 'Deleted' });
+};
+
+// @desc  Edit / correct an existing fee payment entry (amount, date, mode, etc.)
+// @route PUT /api/fees/payments/:id
+const updatePayment = async (req, res) => {
+    const {
+        month, totalAmount, amountPaid, discount, fine,
+        paymentMode, transactionId, paidBy, remarks, paymentDate, academicYear,
+    } = req.body;
+
+    const p = await FeePayment.findById(req.params.id);
+    if (!p) return res.status(404).json({ message: 'Payment not found' });
+
+    if (academicYear)    p.academicYear   = academicYear;
+    if (month !== undefined) p.month      = month;
+    if (totalAmount !== undefined) p.totalAmount = Number(totalAmount);
+    if (discount !== undefined)   p.discount   = Number(discount)  || 0;
+    if (fine !== undefined)       p.fine       = Number(fine)      || 0;
+    if (amountPaid !== undefined) p.amountPaid = Number(amountPaid);
+    if (paymentMode)      p.paymentMode   = paymentMode;
+    if (transactionId !== undefined) p.transactionId = transactionId;
+    if (paidBy !== undefined)        p.paidBy       = paidBy;
+    if (remarks !== undefined)       p.remarks      = remarks;
+    if (paymentDate)      p.paymentDate  = new Date(paymentDate);
+
+    // Recompute status (keep pending_upi records untouched — confirm/reject flow handles those)
+    if (p.status !== 'pending_upi') {
+        const net = p.totalAmount - p.discount + p.fine;
+        if (p.amountPaid <= 0)              p.status = 'pending';
+        else if (p.amountPaid < net)        p.status = 'partial';
+        else                                p.status = 'paid';
+    }
+
+    await p.save();
+    await p.populate('student', 'name class admissionNo UID');
+    res.json(p);
 };
 
 const getStudentFeeDetails = async (req, res) => {
@@ -249,11 +288,12 @@ const getFeeSummary = async (req, res) => {
         byMode[p.paymentMode] = (byMode[p.paymentMode] || 0) + p.amountPaid;
     });
 
-    // Today's collection
+    // Today's collection (based on effective deposit date: paymentDate ?? createdAt)
     const todayStart = new Date(); todayStart.setHours(0, 0, 0, 0);
     const todayEnd   = new Date(); todayEnd.setHours(23, 59, 59, 999);
+    const effDate = (p) => p.paymentDate || p.createdAt;
     const todayPayments = payments.filter(p => {
-        const d = new Date(p.createdAt);
+        const d = new Date(effDate(p));
         return d >= todayStart && d <= todayEnd;
     });
     const todayCash   = todayPayments.filter(p => p.paymentMode === 'Cash').reduce((s, p) => s + p.amountPaid, 0);
@@ -516,7 +556,13 @@ const getDailyCollection = async (req, res) => {
     const start  = new Date(target); start.setHours(0, 0, 0, 0);
     const end    = new Date(target); end.setHours(23, 59, 59, 999);
 
-    const filter = { createdAt: { $gte: start, $lte: end } };
+    // Effective deposit date = paymentDate (editable), falls back to createdAt for legacy records
+    const filter = {
+        $or: [
+            { paymentDate: { $gte: start, $lte: end } },
+            { paymentDate: { $exists: false }, createdAt: { $gte: start, $lte: end } },
+        ],
+    };
     if (academicYear) filter.academicYear = academicYear;
 
     const payments = await FeePayment.find(filter)
@@ -546,7 +592,7 @@ const getDailyCollection = async (req, res) => {
             paymentMode:    first.paymentMode,
             collectedByModel: first.collectedByModel,
             paidBy:         first.paidBy,
-            createdAt:      first.createdAt,
+            createdAt:      first.paymentDate || first.createdAt,
         };
     });
 
@@ -564,7 +610,7 @@ const getDailyCollection = async (req, res) => {
 
 module.exports = {
     getFeeStructures, createFeeStructure, updateFeeStructure, deleteFeeStructure,
-    collectFee, getPayments, deletePayment, getStudentFeeDetails, getFeeSummary, getDefaulters,
+    collectFee, getPayments, deletePayment, updatePayment, getStudentFeeDetails, getFeeSummary, getDefaulters,
     getUpiInfo, submitUpiPayment, getPendingUpiPayments, confirmUpiPayment, rejectUpiPayment,
     getClassFeeStatus, getDailyCollection,
 };

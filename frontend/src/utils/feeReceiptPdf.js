@@ -30,9 +30,18 @@ function toWords(num) {
 function buildCopy(data, copyLabel) {
     const { student, payments, groupReceiptNo, academicYear, collectedAt,
             schoolName, schoolAddress, schoolPhone, schoolLogo,
-            discount: totalDiscount, fine: totalFine } = data;
+            discount, fine } = data;
 
-    const grandTotal = payments.reduce((s, p) => s + p.amountPaid, 0);
+    // Totals — derive from per-payment values when top-level overrides absent
+    const grandTotal   = payments.reduce((s, p) => s + p.amountPaid, 0);
+    const totalDiscount = discount !== undefined ? Number(discount)
+        : payments.reduce((s, p) => s + (p.discount || 0), 0);
+    const totalFine     = fine !== undefined ? Number(fine)
+        : payments.reduce((s, p) => s + (p.fine || 0), 0);
+    const grossDue      = payments.reduce((s, p) => s + (p.totalAmount || 0), 0);
+    const netPayable     = grossDue - totalDiscount + totalFine;
+    const balanceDue     = Math.max(0, netPayable - grandTotal);
+    const isPartial      = balanceDue > 0;
     const months = payments.map(p => p.month || 'General').join(', ');
 
     // Logo: use converted base64, or fall back to the bundled URL directly
@@ -50,7 +59,7 @@ function buildCopy(data, copyLabel) {
                 <td class="tc">${slNo++}</td>
                 <td><b>${p.month || 'General'} Fee</b></td>
                 <td class="tr">${fmtAmt(p.totalAmount)}</td>
-                <td class="tr paid-col">${fmtAmt(p.amountPaid + (p.discount || 0))}</td>
+                <td class="tr paid-col">${fmtAmt(p.amountPaid)}</td>
             </tr>`;
 
         const subRows = components.length > 0 ? components.map(fc => `
@@ -156,7 +165,7 @@ function buildCopy(data, copyLabel) {
         <!-- Total bar -->
         <div class="total-bar" style="background:linear-gradient(90deg,#1a3a6b,#2563eb);">
             <span>Total Due</span>
-            <span class="total-amt">${fmtAmt(grandTotal + (totalDiscount || 0))}</span>
+            <span class="total-amt">${fmtAmt(grossDue)}</span>
         </div>
 
         <!-- Discount / Fine rows -->
@@ -171,11 +180,23 @@ function buildCopy(data, copyLabel) {
             <span style="color:#991b1b;font-weight:bold;margin-left:auto;">+ ${fmtAmt(totalFine)}</span>
         </div>` : ''}
 
+        ${ (totalDiscount > 0 || totalFine > 0) ? `
+        <div class="total-bar" style="background:linear-gradient(90deg,#475569,#64748b);">
+            <span>Net Payable</span>
+            <span class="total-amt">${fmtAmt(netPayable)}</span>
+        </div>` : '' }
+
         <!-- Net paid bar -->
         <div class="total-bar">
             <span>Total Amount Paid</span>
             <span class="total-amt">${fmtAmt(grandTotal)}</span>
         </div>
+
+        ${ isPartial ? `
+        <div class="disc-row" style="background:#fffbeb;border:2px solid #fcd34d;">
+            <span style="color:#92400e;font-weight:bold;">PARTIAL PAYMENT — Balance Due</span>
+            <span style="color:#b45309;font-weight:bold;margin-left:auto;">${fmtAmt(balanceDue)}</span>
+        </div>` : '' }
 
         <!-- Amount in words -->
         <div class="words-row">

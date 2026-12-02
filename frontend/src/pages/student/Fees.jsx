@@ -499,7 +499,7 @@ const StudentFees = () => {
                                                 {modeIcon(p.paymentMode)} {p.paymentMode}
                                             </span>
                                         </div>
-                                        <p className="text-xs text-secondary mt-1">{fmtDate(p.createdAt)}</p>
+                                        <p className="text-xs text-secondary mt-1">{fmtDate(p.paymentDate || p.createdAt)}</p>
                                         <p className="text-xs text-secondary font-mono">{p.receiptNo}</p>
                                         {p.transactionId && (
                                             <p className="text-xs text-primary font-mono mt-0.5 truncate">{p.transactionId}</p>

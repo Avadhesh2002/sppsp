@@ -4,7 +4,7 @@ const { protect, authorize } = require('../middlewares/authMiddleware');
 const asyncHandler = require('../utils/asyncHandler');
 const {
     getFeeStructures, createFeeStructure, updateFeeStructure, deleteFeeStructure,
-    collectFee, getPayments, deletePayment, getStudentFeeDetails, getFeeSummary, getDefaulters,
+    collectFee, getPayments, deletePayment, updatePayment, getStudentFeeDetails, getFeeSummary, getDefaulters,
     getUpiInfo, submitUpiPayment, getPendingUpiPayments, confirmUpiPayment, rejectUpiPayment,
     getClassFeeStatus, getDailyCollection,
 } = require('../controllers/feeController');
@@ -18,6 +18,7 @@ router.delete('/structure/:id',    protect, authorize('admin'),           asyncH
 // Payments — admin manual entry
 router.post  ('/pay',              protect, authorize('admin'),           asyncHandler(collectFee));
 router.get   ('/payments',         protect, authorize('admin','teacher'), asyncHandler(getPayments));
+router.put   ('/payments/:id',     protect, authorize('admin'),           asyncHandler(updatePayment));
 router.delete('/payments/:id',     protect, authorize('admin'),           asyncHandler(deletePayment));
 
 // Reports
