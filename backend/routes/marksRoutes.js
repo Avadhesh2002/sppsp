@@ -9,6 +9,7 @@ const {
 const Student = require('../models/Student');
 const Class = require('../models/Class');
 const Mark = require('../models/Mark');
+const Exam = require('../models/Exam');
 const TeacherAssignment = require('../models/TeacherAssignment');
 
 // Shared guard: teacher must be assigned to (classId, subjectId) OR be classTeacher of classId
@@ -36,21 +37,27 @@ router.get('/check-lock/:examId/:subjectId/:classId', protect, authorize('teache
             return res.status(403).json({ message: "Not authorized for this subject/class" });
         }
 
-        // Find the FIRST record ever created for this combination
+        // Does any mark exist for this exam/subject/class yet?
         const firstEntry = await Mark.findOne({ examId, subjectId, classId }).sort({ createdAt: 1 });
 
-        if (!firstEntry) {
-            return res.json({ isLocked: false, exists: false });
+        // NEW LOCK: locked once results are published — except for the
+        // class teacher of this class (or admin), who can still edit.
+        const exam = await Exam.findById(examId).select('status resultsPublished');
+        const published = !!exam?.resultsPublished;
+
+        let isLocked = false;
+        if (published && req.user.role === 'teacher') {
+            const cls = await Class.findById(classId).select('classTeacher');
+            const isClassTeacher = cls?.classTeacher &&
+                cls.classTeacher.toString() === req.user._id.toString();
+            isLocked = !isClassTeacher;
         }
 
-        const now = new Date();
-        const submissionDate = new Date(firstEntry.createdAt);
-        const diffInDays = (now - submissionDate) / (1000 * 60 * 60 * 24);
-
-        res.json({ 
-            isLocked: diffInDays > 7, 
-            exists: true,
-            daysRemaining: Math.max(0, 7 - Math.floor(diffInDays))
+        res.json({
+            isLocked,
+            exists: !!firstEntry,
+            published,
+            examStatus: exam?.status || null,
         });
     } catch (error) {
         res.status(500).json({ message: "Lock check failed" });

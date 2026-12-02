@@ -45,16 +45,50 @@ const createExam = async (req, res) => {
 // @route   GET /api/admin/exams
 const getAllExams = async (req, res) => {
     try {
-        const { year } = req.query; 
+        const { year, status } = req.query;
         let query = {};
-        
+
         if (year) {
-            
-            query.academicYear = year; 
+            query.academicYear = year;
+        }
+        // Honor the status filter (used by marks entry / datesheet pages)
+        if (status) {
+            query.status = status;
+        }
+        // Students may ONLY see exams whose results have been published
+        if (req.user?.role === 'student') {
+            query.resultsPublished = true;
         }
 
         const exams = await Exam.find(query).sort({ startDate: -1 });
         res.status(200).json(exams);
+    } catch (error) {
+        res.status(500).json({ message: "Server Error", error: error.message });
+    }
+};
+
+// @desc    Publish / unpublish exam results
+// @route   PUT /api/admin/exams/:id/publish
+const setResultsPublished = async (req, res) => {
+    try {
+        const { resultsPublished } = req.body;
+
+        const exam = await Exam.findById(req.params.id);
+        if (!exam) return res.status(404).json({ message: "Exam not found" });
+
+        if (resultsPublished && exam.status !== 'Completed') {
+            return res.status(400).json({ message: "Close the exam before publishing results." });
+        }
+
+        exam.resultsPublished = !!resultsPublished;
+        await exam.save();
+
+        res.status(200).json({
+            message: resultsPublished
+                ? "Results published — students can now see their marks."
+                : "Results unpublished — marks hidden from students.",
+            exam
+        });
     } catch (error) {
         res.status(500).json({ message: "Server Error", error: error.message });
     }
@@ -125,4 +159,4 @@ const getAcademicSessions = async (req, res) => {
 
 
 // Add deleteExam to your exports
-module.exports = { createExam, getAllExams, updateExamStatus, deleteExam, getAcademicSessions };
+module.exports = { createExam, getAllExams, updateExamStatus, setResultsPublished, deleteExam, getAcademicSessions };

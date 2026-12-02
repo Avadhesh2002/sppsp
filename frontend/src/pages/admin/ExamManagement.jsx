@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { FileText, Plus, Calendar, Clock, CheckCircle2, Play, Power,
-         Trash2, ArrowRight, ShieldCheck, Edit3, BookOpen } from 'lucide-react';
+         Trash2, ArrowRight, ShieldCheck, Edit3, BookOpen, Megaphone, EyeOff } from 'lucide-react';
 import { useForm } from 'react-hook-form';
 import API from '../../api/axios';
 import Card from '../../components/common/Card';
@@ -88,6 +88,18 @@ const ExamManagement = () => {
     } catch { setToast({ message: "Status update failed", type: "error" }); }
   };
 
+  // ── Publish / Unpublish Results ──
+  const publishResults = async (exam, publish) => {
+    if (publish && !window.confirm(`Publish results of "${exam.examName}"? Students will be able to see their marks. Only the class teacher can edit marks after publishing.`)) return;
+    try {
+      await API.put(`/admin/exams/${exam._id}/publish`, { resultsPublished: publish });
+      setToast({ message: publish ? "Results published — students can now see marks" : "Results unpublished — hidden from students", type: "success" });
+      fetchExams();
+    } catch (err) {
+      setToast({ message: err.response?.data?.message || "Publish failed", type: "error" });
+    }
+  };
+
   // ── Open Subject Marks Modal ──
   const openMarksModal = (exam) => {
     setSelectedExam(exam);
@@ -148,7 +160,7 @@ const ExamManagement = () => {
 
             {/* Status badge */}
             <div className={`absolute top-3 right-3 px-3 py-1 rounded-full text-[10px] font-black uppercase border z-20 ${statusConfig[exam.status]}`}>
-              {exam.status}
+              {exam.status}{exam.resultsPublished ? ' · Published' : ''}
             </div>
 
             <div className="pt-10 space-y-4">
@@ -199,12 +211,23 @@ const ExamManagement = () => {
                 )}
                 {exam.status === 'Ongoing' && (
                   <Button fullWidth variant="success" size="sm" icon={CheckCircle2} onClick={() => updateStatus(exam._id, 'Completed')}>
-                    Close & Finish
+                    Close Exam
                   </Button>
                 )}
-                {exam.status === 'Completed' && (
-                  <div className="flex items-center justify-center w-full gap-2 text-success font-bold text-xs py-2 bg-green-50 rounded-xl">
-                    <ShieldCheck size={16} /> Results Published
+                {exam.status === 'Completed' && !exam.resultsPublished && (
+                  <Button fullWidth variant="success" size="sm" icon={Megaphone} onClick={() => publishResults(exam, true)}>
+                    Publish Results
+                  </Button>
+                )}
+                {exam.status === 'Completed' && exam.resultsPublished && (
+                  <div className="flex items-center gap-2 w-full">
+                    <div className="flex items-center justify-center flex-1 gap-2 text-success font-bold text-xs py-2 bg-green-50 rounded-xl">
+                      <ShieldCheck size={16} /> Results Published
+                    </div>
+                    <button onClick={() => publishResults(exam, false)}
+                      className="flex items-center gap-1 shrink-0 text-[10px] font-black text-amber-600 bg-amber-50 hover:bg-amber-100 px-2.5 py-2 rounded-xl border border-amber-100 transition-all" title="Hide results from students again">
+                      <EyeOff size={12} /> Unpublish
+                    </button>
                   </div>
                 )}
               </div>

@@ -42,13 +42,20 @@ const examSchema = new mongoose.Schema({
         default: 100 
     },
 
-    status: { 
+    status: {
         type: String,
         enum: ['Scheduled', 'Ongoing', 'Completed', 'Cancelled'],
-        default: 'Scheduled' 
+        default: 'Scheduled'
     },
 
-    createdBy: { 
+    // Set true when admin publishes results — only then students can see marks.
+    // After publishing, only the class teacher (or admin) can still edit marks.
+    resultsPublished: {
+        type: Boolean,
+        default: false
+    },
+
+    createdBy: {
         type: mongoose.Schema.Types.ObjectId,
         ref: 'Admin'
     }

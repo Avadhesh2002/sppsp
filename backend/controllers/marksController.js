@@ -57,16 +57,23 @@ const bulkEnterMarks = async (req, res) => {
             }
         }
 
-        // 2. THE LOCK GUARD (7 DAYS)
-        const existingMark = await Mark.findOne({ examId, subjectId, classId });
-        if (existingMark) {
-            const now = new Date();
-            const firstSubmission = new Date(existingMark.createdAt);
-            const diffInDays = (now - firstSubmission) / (1000 * 60 * 60 * 24);
+        // 2. EXAM STATE GUARD
+        //    Marks can be entered/edited while the exam is Ongoing or Completed.
+        if (!['Ongoing', 'Completed'].includes(exam.status)) {
+            return res.status(403).json({
+                message: `Marks cannot be entered for a ${exam.status} exam. Wait for the admin to start the exam.`
+            });
+        }
 
-            if (diffInDays > 7) {
-                return res.status(403).json({ 
-                    message: "Access Denied: The 7-day editing window has expired." 
+        // 3. PUBLISH GUARD — once results are published, ONLY the class teacher
+        //    (or admin) may edit marks. Subject teachers are locked out.
+        if (exam.resultsPublished && req.user.role === 'teacher') {
+            const cls = await Class.findById(classId).select('classTeacher');
+            const isClassTeacher = cls?.classTeacher &&
+                cls.classTeacher.toString() === req.user._id.toString();
+            if (!isClassTeacher) {
+                return res.status(403).json({
+                    message: "Results are published — only the class teacher can edit marks now."
                 });
             }
         }
@@ -213,6 +220,15 @@ const getClassRankList = async (req, res) => {
 const getStudentReportCard = async (req, res) => {
     try {
         const { studentId, examId } = req.params;
+
+        // GATE: students can only see marks after the admin publishes results.
+        // Admins and teachers can view at any time.
+        if (req.user?.role === 'student') {
+            const exam = await Exam.findById(examId).select('resultsPublished');
+            if (!exam || !exam.resultsPublished) {
+                return res.status(403).json({ message: "Results for this exam have not been published yet." });
+            }
+        }
 
         const marks = await Mark.find({ studentId, examId })
             .populate('subjectId', 'subjectName subjectCode')

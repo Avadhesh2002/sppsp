@@ -158,15 +158,20 @@ return (
             /* No data for this specific exam */
             <div className="py-20 text-center space-y-4">
               <Trophy size={32} className="mx-auto text-gray-300" />
-              <p className="text-secondary font-medium">Marks for this exam haven't been published yet.</p>
+              <p className="text-secondary font-medium">Your marks for this exam are not available yet.</p>
+              <p className="text-xs text-gray-400">Please check again in a few days.</p>
             </div>
           )}
         </div>
       ) : (
-        /* 3. Empty State (Only shows if exams.length is 0) */
-        <div className="p-16 text-center bg-gray-50 rounded-3xl border-2 border-dashed border-gray-100">
+        /* 3. Empty State (no PUBLISHED exams yet for this session) */
+        <div className="p-16 text-center bg-gray-50 rounded-3xl border-2 border-dashed border-gray-100 space-y-3">
+           <Trophy size={36} className="mx-auto text-gray-300" />
            <p className="text-sm font-bold text-secondary italic">
-             No examinations were recorded for the {viewYear} session.
+             No published results for the {viewYear} session yet.
+           </p>
+           <p className="text-xs text-gray-400">
+             Results appear here as soon as the school publishes them.
            </p>
         </div>
       )}

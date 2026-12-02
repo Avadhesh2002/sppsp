@@ -4,7 +4,7 @@ const { getPendingStudents, approveStudent, addTeacher, getAllTeachers, updateTe
     getAllStudents, updateStudent, deleteStudent, bulkUploadStudents, promoteStudents, getSettings, updateSettings,
     massPromote, resetPassword, addStudent } = require('../controllers/adminController');
 
-const { createExam, getAllExams, updateExamStatus, deleteExam, getAcademicSessions } = require('../controllers/examController');
+const { createExam, getAllExams, updateExamStatus, setResultsPublished, deleteExam, getAcademicSessions } = require('../controllers/examController');
 
 const { protect, authorize } = require('../middlewares/authMiddleware');
 
@@ -66,6 +66,7 @@ router.put('/assignments/:id', protect, authorize('admin'), updateAssignment);
 router.post('/exams', protect, authorize('admin'), createExam);
 router.get('/exams', protect, authorize('admin', 'teacher', 'student'), getAllExams);
 router.put('/exams/:id/status', protect, authorize('admin'), updateExamStatus);
+router.put('/exams/:id/publish', protect, authorize('admin'), setResultsPublished);
 router.put('/exams/:id/subject-marks', protect, authorize('admin'), async (req, res) => {
     try {
         const { subjectMaxMarks, defaultMaxMarks } = req.body;

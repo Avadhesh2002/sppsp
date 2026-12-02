@@ -18,20 +18,25 @@ const MarksEntry = () => {
   const [submitting, setSubmitting] = useState(false);
   const [toast, setToast] = useState(null);
   const { settings } = useSettings();
-  const [lockStatus, setLockStatus] = useState({ isLocked: false, daysRemaining: 7 });
+  const [lockStatus, setLockStatus] = useState({ isLocked: false, published: false, exists: false });
 
   // 1. Initial Load: Exams and Assignments
   useEffect(() => {
     const fetchInitialData = async () => {
   try {
-    const [examRes, asgnRes] = await Promise.all([
-      // ADDED /admin prefix to match the backend router
-      API.get(`/admin/exams?status=Ongoing&year=${settings.currentAcademicYear}`), 
+    // Marks can be entered for Ongoing exams and edited for Completed ones.
+    // (After results are published, only the class teacher can edit — lock banner reflects this.)
+    const [ongoingRes, completedRes, asgnRes] = await Promise.all([
+      API.get(`/admin/exams?status=Ongoing&year=${settings.currentAcademicYear}`),
+      API.get(`/admin/exams?status=Completed&year=${settings.currentAcademicYear}`),
       // marks-subjects = own subjects + ALL subjects of classes where teacher is class teacher
       API.get('/teacher/marks-subjects')
     ]);
-    
-    setExams(examRes.data);
+
+    // Newest first, Completed after Ongoing at equal dates — simple merge is fine
+    const allExams = [...ongoingRes.data, ...completedRes.data]
+      .sort((a, b) => new Date(b.startDate) - new Date(a.startDate));
+    setExams(allExams);
     setAssignments(asgnRes.data.assignments);
   } catch (err) {
     // This will now only trigger if there is a real server error
@@ -180,12 +185,14 @@ useEffect(() => {
         {loading ? (
           <option>Synchronizing with Server...</option>
         ) : exams.length === 0 ? (
-          <option>No Ongoing Exams for {settings.currentAcademicYear}</option>
+          <option>No Ongoing/Completed Exams for {settings.currentAcademicYear}</option>
         ) : (
           <>
             <option value="">Select Exam Event...</option>
             {exams.map(e => (
-              <option key={e._id} value={e._id}>{e.examName}</option>
+              <option key={e._id} value={e._id}>
+                {e.examName} ({e.status}{e.resultsPublished ? ' · Published' : ''})
+              </option>
             ))}
           </>
         )}
@@ -214,20 +221,30 @@ useEffect(() => {
     <div className={`p-4 rounded-2xl border flex items-start gap-3 transition-all duration-500 ${
       lockStatus.isLocked 
         ? 'bg-red-50 border-red-200 text-danger animate-pulse' 
+        : lockStatus.published
+        ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
         : 'bg-amber-50 border-amber-100 text-warning'
     }`}>
       <AlertTriangle size={20} className="shrink-0 mt-0.5" />
       <div>
         <p className="text-xs font-black uppercase tracking-widest">
-          {lockStatus.isLocked ? "ACCESS EXPIRED" : "TIME-SENSITIVE ENTRY"}
+          {lockStatus.isLocked
+            ? "RESULTS PUBLISHED — EDITING LOCKED"
+            : lockStatus.published
+            ? "PUBLISHED — CLASS TEACHER EDIT MODE"
+            : lockStatus.exists
+            ? "EDIT MARKS"
+            : "MARKS ENTRY"}
         </p>
         
         <p className="text-[11px] font-bold opacity-90 uppercase leading-relaxed">
-          {!lockStatus.exists 
-            ? "ATTENTION: Once you submit these marks for the first time, a 7-day editing window will begin." 
-            : lockStatus.isLocked 
-              ? "This entry was finalized more than 7 days ago. Editing is now disabled. Contact Admin to unlock." 
-              : `Warning: You have ${lockStatus.daysRemaining} days left to make any corrections to these marks.`}
+          {lockStatus.isLocked
+            ? "Results for this exam are published. Only the class teacher can edit these marks. Contact admin or the class teacher."
+            : lockStatus.published
+            ? "Results are published. As the class teacher you can still correct these marks — changes will be visible to students immediately."
+            : lockStatus.exists
+            ? "Marks already saved for this subject. You can edit and re-submit any corrections until results are published."
+            : "Once you submit, marks stay editable until the admin publishes the exam results."}
         </p>
       </div>
     </div>
@@ -300,7 +317,11 @@ useEffect(() => {
           onClick={handleSubmit}
           disabled={lockStatus.isLocked} 
         >
-          {lockStatus.isLocked ? "Records Locked" : "Submit Final Marks"}
+          {lockStatus.isLocked
+            ? "Records Locked"
+            : lockStatus.exists
+            ? "Save Corrected Marks"
+            : "Submit Final Marks"}
         </Button>
         </div>
       )}
