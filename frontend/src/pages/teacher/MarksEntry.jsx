@@ -27,7 +27,8 @@ const MarksEntry = () => {
     const [examRes, asgnRes] = await Promise.all([
       // ADDED /admin prefix to match the backend router
       API.get(`/admin/exams?status=Ongoing&year=${settings.currentAcademicYear}`), 
-      API.get('/teacher/my-assignments')
+      // marks-subjects = own subjects + ALL subjects of classes where teacher is class teacher
+      API.get('/teacher/marks-subjects')
     ]);
     
     setExams(examRes.data);
@@ -196,7 +197,13 @@ useEffect(() => {
           onChange={(e) => setSelectedAsgn(e.target.value)}
         >
           <option value="">Select Class/Subject...</option>
-          {assignments.map(a => <option key={a._id} value={a._id}>{a.classId.className} - {a.subjectId.subjectName}</option>)}
+          {assignments.map(a => {
+            // Non-own entries = class teacher uploading marks for another teacher's subject
+            const label = a.isOwn === false && a.subjectTeacher
+              ? `${a.classId.className} - ${a.subjectId.subjectName} (${a.subjectTeacher})`
+              : `${a.classId.className} - ${a.subjectId.subjectName}`;
+            return <option key={a._id} value={a._id}>{label}</option>;
+          })}
         </select>
       </div>
 

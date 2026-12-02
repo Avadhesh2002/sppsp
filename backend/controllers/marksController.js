@@ -41,6 +41,22 @@ const bulkEnterMarks = async (req, res) => {
         const exam = await Exam.findById(examId);
         if (!exam) return res.status(404).json({ message: "Exam not found" });
 
+        // 1b. AUTHORIZATION: teacher must either be assigned to this subject/class
+        //     OR be the class teacher of this class (can upload marks for ALL subjects)
+        if (req.user.role === 'teacher') {
+            const assigned = await TeacherAssignment.findOne({ teacherId: req.user._id, classId, subjectId });
+            if (!assigned) {
+                const cls = await Class.findById(classId).select('classTeacher');
+                const isClassTeacher = cls?.classTeacher &&
+                    cls.classTeacher.toString() === req.user._id.toString();
+                if (!isClassTeacher) {
+                    return res.status(403).json({
+                        message: "You are not assigned to this subject, nor are you the class teacher of this class."
+                    });
+                }
+            }
+        }
+
         // 2. THE LOCK GUARD (7 DAYS)
         const existingMark = await Mark.findOne({ examId, subjectId, classId });
         if (existingMark) {

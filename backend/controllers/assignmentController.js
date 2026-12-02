@@ -119,5 +119,45 @@ const updateAssignment = async (req, res) => {
 
 
 
+// @desc    Get subjects this teacher can enter marks for:
+//          (a) their own assigned subjects, PLUS
+//          (b) ALL subjects of any class where they are the class teacher
+// @route   GET /api/teacher/marks-subjects
+const getMarksSubjects = async (req, res) => {
+    try {
+        // (a) Own assignments
+        const own = await TeacherAssignment.find({ teacherId: req.user._id })
+            .populate('classId', 'className')
+            .populate('subjectId', 'subjectName maxMarks');
+
+        // (b) Classes where this teacher is class teacher
+        const myClasses = await Class.find({ classTeacher: req.user._id }).select('className');
+        let extra = [];
+        if (myClasses.length) {
+            const classIds = myClasses.map(c => c._id);
+            extra = await TeacherAssignment.find({ classId: { $in: classIds } })
+                .populate('classId', 'className')
+                .populate('subjectId', 'subjectName maxMarks')
+                .populate('teacherId', 'name');
+        }
+
+        // Merge + dedupe by assignment _id (a subject they teach in their own class
+        // will appear in both lists — keep the "own" version)
+        const map = new Map();
+        own.forEach(a => map.set(a._id.toString(), { ...a.toObject(), isOwn: true }));
+        extra.forEach(a => {
+            const id = a._id.toString();
+            if (!map.has(id)) {
+                map.set(id, { ...a.toObject(), isOwn: false, subjectTeacher: a.teacherId?.name || '' });
+            }
+        });
+
+        const assignments = Array.from(map.values());
+        res.status(200).json({ count: assignments.length, assignments });
+    } catch (error) {
+        res.status(500).json({ message: "Server Error", error: error.message });
+    }
+};
+
 // Update exports at the bottom
-module.exports = { assignTeacher, getMyAssignments, getClassAssignments, removeAssignment, updateAssignment };
+module.exports = { assignTeacher, getMyAssignments, getMarksSubjects, getClassAssignments, removeAssignment, updateAssignment };

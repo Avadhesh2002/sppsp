@@ -9,6 +9,16 @@ const {
 const Student = require('../models/Student');
 const Class = require('../models/Class');
 const Mark = require('../models/Mark');
+const TeacherAssignment = require('../models/TeacherAssignment');
+
+// Shared guard: teacher must be assigned to (classId, subjectId) OR be classTeacher of classId
+const assertTeacherCanAccess = async (req, classId, subjectId) => {
+    if (req.user.role !== 'teacher') return true; // admin can access all
+    const assigned = await TeacherAssignment.findOne({ teacherId: req.user._id, classId, subjectId });
+    if (assigned) return true;
+    const cls = await Class.findById(classId).select('classTeacher');
+    return !!(cls?.classTeacher && cls.classTeacher.toString() === req.user._id.toString());
+};
 
 router.post('/bulk-enter', protect, authorize('teacher', 'admin'), bulkEnterMarks);
 
@@ -21,7 +31,11 @@ router.get('/report-card/:studentId/:examId', protect, getStudentReportCard);
 router.get('/check-lock/:examId/:subjectId/:classId', protect, authorize('teacher', 'admin'), async (req, res) => {
     try {
         const { examId, subjectId, classId } = req.params;
-        
+
+        if (!(await assertTeacherCanAccess(req, classId, subjectId))) {
+            return res.status(403).json({ message: "Not authorized for this subject/class" });
+        }
+
         // Find the FIRST record ever created for this combination
         const firstEntry = await Mark.findOne({ examId, subjectId, classId }).sort({ createdAt: 1 });
 
@@ -47,6 +61,10 @@ router.get('/check-lock/:examId/:subjectId/:classId', protect, authorize('teache
 router.get('/roster/:examId/:subjectId/:classId', protect, authorize('teacher', 'admin'), async (req, res) => {
     try {
         const { examId, subjectId, classId } = req.params;
+
+        if (!(await assertTeacherCanAccess(req, classId, subjectId))) {
+            return res.status(403).json({ message: "Not authorized for this subject/class" });
+        }
 
         // 1. Get the Class Name to find the students
         const targetClass = await Class.findById(classId);
